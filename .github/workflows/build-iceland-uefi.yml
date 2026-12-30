@@ -53,6 +53,12 @@ jobs:
           path: UniXNU
           persist-credentials: false
 
+      - name: Initialize DarwinBoot submodule in UniXNU
+        working-directory: UniXNU
+        run: |
+          git submodule update --init --depth 1 -- drivers/DarwinBoot
+          ls -la drivers/DarwinBoot/DarwinBootPkg/Driver/DarwinBoot.inf
+
       - name: Install build dependencies
         run: |
           sudo apt-get update
