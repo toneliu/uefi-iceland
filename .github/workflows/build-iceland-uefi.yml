@@ -1,0 +1,244 @@
+name: Build iceland UEFI (Phase 1A boot menu)
+
+on:
+  push:
+    branches:
+      - feat/iceland-boot-menu
+  workflow_dispatch:
+    inputs:
+      unixnu_ref:
+        description: toneliu/UniXNU branch or commit ref
+        required: false
+        default: feat/iceland-boot-menu
+
+permissions:
+  contents: read
+
+concurrency:
+  group: iceland-uefi-menu-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-uefi:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out toneliu/uefi-iceland
+        uses: actions/checkout@v4
+        with:
+          path: uefi-iceland
+          persist-credentials: false
+
+      - name: Initialize required submodules (skip Binaries)
+        working-directory: uefi-iceland
+        run: |
+          git submodule sync -- Common/Mu Common/Mu_OEM_Sample Mu_Basecore Silicium-ACPI Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl
+          git submodule update --init --depth 1 -- \
+            Common/Mu \
+            Common/Mu_OEM_Sample \
+            Mu_Basecore \
+            Silicium-ACPI \
+            Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl
+
+      - name: Check out toneliu/UniXNU
+        uses: actions/checkout@v4
+        with:
+          repository: toneliu/UniXNU
+          ref: ${{ inputs.unixnu_ref || 'feat/iceland-boot-menu' }}
+          path: UniXNU
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang lld llvm nasm acpica-tools uuid-dev \
+            gcc-aarch64-linux-gnu python3 python3-pip dosfstools mtools gzip
+          clang --version | head -n 1
+          lld-link --version 2>/dev/null | head -n 1 || ld.lld --version | head -n 1
+
+      - name: Run host unit tests (Python + C)
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s UniXNU/boot/menu -p 'test_*.py' -v
+          python3 -m py_compile UniXNU/scripts/unixnu/payload.py UniXNU/boot/menu/config.py
+          gcc -Wall -Wextra -Werror \
+            uefi-iceland/Platforms/OnePlus/icelandPkg/Tests/test_iceland_buttons_logic.c \
+            -o /tmp/t_btn && /tmp/t_btn
+          gcc -Wall -Wextra -Werror \
+            uefi-iceland/Platforms/OnePlus/icelandPkg/Tests/test_guardian_decoupling.c \
+            -o /tmp/t_grd && /tmp/t_grd
+          gcc -Wall -Wextra -Werror -IUniXNU/package/UniXNUPkg/Library/UniXNULib \
+            uefi-iceland/Platforms/OnePlus/icelandPkg/Tests/test_picker_logic.c \
+            -o /tmp/t_pkr && /tmp/t_pkr
+
+      - name: Build EDK2 BaseTools
+        run: |
+          make -C uefi-iceland/Mu_Basecore/BaseTools/Source/C -j"$(nproc)"
+
+      - name: Build SILICIUM_UEFI.fd (icelandPkg DEBUG CLANGPDB)
+        run: |
+          set -euo pipefail
+          UEFI="$PWD/uefi-iceland"
+          UNIXNU="$PWD/UniXNU"
+          EDK2="$UEFI/Mu_Basecore"
+          TOOLS="$EDK2/BaseTools"
+          CONF="$PWD/edk2-conf"
+          mkdir -p "$CONF"
+          cp "$TOOLS/Conf/target.template" "$CONF/target.txt"
+          cp "$TOOLS/Conf/tools_def.template" "$CONF/tools_def.txt"
+          cp "$TOOLS/Conf/build_rule.template" "$CONF/build_rule.txt"
+
+          # Ensure CLANGPDB finds clang/lld-link/llvm-ar on Ubuntu 24.04
+          CLANG_BIN="$(dirname "$(command -v clang)")/"
+          export WORKSPACE="$UEFI"
+          export EDK_TOOLS_PATH="$TOOLS"
+          export CONF_PATH="$CONF"
+          export PYTHON_COMMAND=python3
+          export CLANG_BIN
+          export PACKAGES_PATH="$UEFI:$UEFI/Platforms/OnePlus:$UNIXNU/package:$UNIXNU/drivers/DarwinBoot:$EDK2:$UEFI/Common/Mu:$UEFI/Common/Mu_OEM_Sample:$UEFI/Silicon/Qualcomm:$UEFI/Silicon/Silicium:$UEFI/Silicium-ACPI:$UEFI/Silicium-ACPI/Platforms/OnePlus:$UEFI/Silicium-ACPI/Silicon/Qualcomm"
+          export PATH="$TOOLS/BinWrappers/PosixLike:$TOOLS/Source/C/bin:$PATH"
+
+          cd "$UEFI"
+          build \
+            -p Platforms/OnePlus/icelandPkg/iceland.dsc \
+            -a AARCH64 \
+            -b DEBUG \
+            -t CLANGPDB \
+            -n "$(nproc)" \
+            -D FD_BASE=0xC6900000 \
+            -D FD_SIZE=0x300000 \
+            -D FD_BLOCKS=768 \
+            -D ENABLE_SECUREBOOT=0 \
+            -D MEMORY_PROTECTION=TRUE \
+            -D SHIP_MODE=FALSE \
+            -D DEVICE_MODEL=iceland \
+            -D BUILDID_STRING=iceland-boot-menu \
+            -D OPD2513_UFS_AUTOREBOOT=0 \
+            -D OPD2513_WDT_SELFTEST=0
+
+      - name: Verify FD and pack Phase 1A menu test boot.img (v4)
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          UEFI="$PWD/uefi-iceland"
+          FD="$UEFI/Build/icelandPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd"
+          test -f "$FD"
+          FD_SIZE="$(stat -c%s "$FD")"
+          echo "SILICIUM_UEFI.fd size=$FD_SIZE"
+          test "$FD_SIZE" -eq 3145728
+
+          # Verify expected EFI modules were built
+          for mod in IcelandButtonsDxe.efi Opd2513UfsLogDxe.efi UniXNU.efi; do
+            HIT="$(find "$UEFI/Build/icelandPkg/DEBUG_CLANGPDB/AARCH64" -name "$mod" | head -n 1)"
+            echo "check $mod -> ${HIT:-MISSING}"
+            test -n "$HIT"
+          done
+
+          cp "$FD" out/SILICIUM_UEFI.fd
+
+          # Build BootShim
+          clang --target=aarch64-none-elf -c \
+            -DFD_BASE=0xC6900000 -DFD_SIZE=0x300000 -DREQUIRES_KERNEL_HEADER=1 \
+            "$UEFI/BootShim/BootShim.S" -o /tmp/shim.o
+          llvm-objcopy -O binary /tmp/shim.o /tmp/shim.bin
+          cat /tmp/shim.bin "$FD" | gzip -n -9 > /tmp/uefi.gz
+          cat /tmp/uefi.gz "$UEFI/Platforms/OnePlus/icelandPkg/FdtBlob/kaanapali-oneplus-iceland.dtb" > /tmp/kernel
+
+          # Build minimal 32 MiB FAT32 menu verification ramdisk
+          mkdir -p /tmp/esp/EFI/UniXNU
+          cat > /tmp/esp/EFI/UniXNU/unixnu.toml <<'EOF'
+          version = 1
+          [boot]
+          timeout = 5
+          fallback_timeout = 15
+          default = "macos"
+          [ui]
+          title = "OnePlus Pad 3 Pro"
+          theme = "picker"
+          lang = "zh"
+          [[entry]]
+          id = "macos"
+          title = "macOS (Phase 1A Menu Test)"
+          type = "action"
+          action = "android"
+          [[entry]]
+          id = "installer"
+          title = "Install & Update"
+          type = "action"
+          action = "android"
+          [[entry]]
+          id = "reset"
+          title = "Restart"
+          type = "action"
+          action = "reset"
+          [[entry]]
+          id = "shutdown"
+          title = "Power off"
+          type = "action"
+          action = "shutdown"
+          [[entry]]
+          id = "fastboot"
+          title = "Fastboot"
+          type = "action"
+          action = "fastboot"
+          EOF
+
+          truncate -s 32M /tmp/ramdisk.img
+          mkfs.vfat -F 32 -n ICELANDMENU /tmp/ramdisk.img
+          mmd -i /tmp/ramdisk.img ::/EFI ::/EFI/UniXNU
+          mcopy -i /tmp/ramdisk.img /tmp/esp/EFI/UniXNU/unixnu.toml ::/EFI/UniXNU/unixnu.toml
+
+          python3 "$UEFI/Resources/Scripts/mkbootimg.py" \
+            --header_version 4 \
+            --pagesize 4096 \
+            --kernel /tmp/kernel \
+            --ramdisk /tmp/ramdisk.img \
+            --output out/iceland-menu-test-boot.img
+
+          python3 - <<'PY'
+          import hashlib, json, os, struct
+          def sha(p):
+              h = hashlib.sha256()
+              with open(p, "rb") as f:
+                  for b in iter(lambda: f.read(1024*1024), b""):
+                      h.update(b)
+              return h.hexdigest()
+          boot_p = "out/iceland-menu-test-boot.img"
+          fd_p = "out/SILICIUM_UEFI.fd"
+          hdr = open(boot_p, "rb").read(64)
+          assert hdr[:8] == b"ANDROID!", hdr[:8]
+          k_sz, r_sz, os_ver, hdr_sz = struct.unpack_from("<4I", hdr, 8)
+          hv = struct.unpack_from("<I", hdr, 40)[0]
+          assert hv == 4, hv
+          manifest = {
+              "model": "OPD2513 (iceland, 16GB+512GB)",
+              "stage": "phase-1a-boot-menu",
+              "uefi_fd": {"bytes": os.path.getsize(fd_p), "sha256": sha(fd_p)},
+              "boot_img": {
+                  "bytes": os.path.getsize(boot_p),
+                  "sha256": sha(boot_p),
+                  "header_version": hv,
+                  "header_size": hdr_sz,
+                  "kernel_size": k_sz,
+                  "ramdisk_size": r_sz,
+              },
+              "shim_bytes": os.path.getsize("/tmp/shim.bin"),
+              "hardware_tested": False,
+              "note": "fastboot boot ONLY; do NOT fastboot flash. Android/Fastboot menu actions safely disabled until PMK8850 SDAM2 offsets are verified.",
+          }
+          with open("out/boot-manifest.json", "w") as f:
+              json.dump(manifest, f, indent=2)
+              f.write("\n")
+          print(json.dumps(manifest, indent=2))
+          PY
+
+      - name: Upload Phase 1A UEFI and menu test boot image
+        uses: actions/upload-artifact@v4
+        with:
+          name: iceland-phase1a-boot-menu
+          path: |
+            out/SILICIUM_UEFI.fd
+            out/iceland-menu-test-boot.img
+            out/boot-manifest.json
+          retention-days: 14

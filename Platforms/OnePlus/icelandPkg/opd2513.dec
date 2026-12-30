@@ -1,1 +1,18 @@
-# Package declaration placeholder for OnePlus Pad 3 Pro (opd2513Pkg)
+## @file
+#  OnePlus Pad 3 Pro (OPD2513 / iceland, SM8850P) package declaration.
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  DEC_SPECIFICATION = 0x00010019
+  PACKAGE_NAME      = opd2513Pkg
+  PACKAGE_GUID      = 7A4C2B91-8D5F-4E2A-9B10-251300000001
+  PACKAGE_VERSION   = 0.1
+
+[Includes]
+  Include
+
+[Protocols]
+  ## Optional menu watchdog coordination protocol exported by Opd2513UfsLogDxe.
+  gIcelandMenuWdtProtocolGuid = { 0x2513cafe, 0x8850, 0x4b00, { 0x91, 0x22, 0x69, 0x63, 0x65, 0x6c, 0x61, 0x6e } }

@@ -24,6 +24,7 @@
 [Packages]
   MdePkg/MdePkg.dec
   AdvLoggerPkg/AdvLoggerPkg.dec
+  icelandPkg/opd2513.dec
 
 [LibraryClasses]
   AdvancedLoggerAccessLib
@@ -43,6 +44,7 @@
   gAdvancedLoggerProtocolGuid
   gEfiBlockIoProtocolGuid
   gEfiDevicePathProtocolGuid
+  gIcelandMenuWdtProtocolGuid   ## PRODUCES
 
 [Guids]
   gEfiEventExitBootServicesGuid

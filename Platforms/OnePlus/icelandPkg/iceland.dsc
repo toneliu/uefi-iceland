@@ -88,6 +88,7 @@
   UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf
   UniXNUPkg/Driver/AdvancedLogDxe/AdvancedLogDxe.inf
   DarwinBootPkg/Driver/DarwinBoot.inf
+  Platforms/OnePlus/icelandPkg/Drivers/IcelandButtonsDxe/IcelandButtonsDxe.inf
   Platforms/OnePlus/icelandPkg/Drivers/Opd2513UfsLogDxe/Opd2513UfsLogDxe.inf
   MdeModulePkg/Universal/Disk/DiskIoDxe/DiskIoDxe.inf
   FatPkg/EnhancedFatDxe/Fat.inf

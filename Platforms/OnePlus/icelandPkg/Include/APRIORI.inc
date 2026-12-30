@@ -30,6 +30,7 @@ APRIORI DXE {
 
   INF SiliciumPkg/Drivers/SimpleFbDxe/SimpleFbDxe.inf
   INF EmbeddedPkg/SimpleTextInOutSerial/SimpleTextInOutSerial.inf
+  INF Platforms/OnePlus/icelandPkg/Drivers/IcelandButtonsDxe/IcelandButtonsDxe.inf
   INF MdeModulePkg/Universal/Console/ConPlatformDxe/ConPlatformDxe.inf
   INF MdeModulePkg/Universal/Console/ConSplitterDxe/ConSplitterDxe.inf
   INF MdeModulePkg/Universal/Console/GraphicsConsoleDxe/GraphicsConsoleDxe.inf

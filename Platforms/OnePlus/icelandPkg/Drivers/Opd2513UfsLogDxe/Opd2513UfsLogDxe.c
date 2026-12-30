@@ -17,6 +17,7 @@
 #include <Protocol/AdvancedLogger.h>
 #include <Protocol/BlockIo.h>
 #include <Protocol/DevicePath.h>
+#include <Protocol/IcelandMenuWdt.h>
 #include <Library/AdvancedLoggerAccessLib.h>
 #include <Library/ArmLib.h>
 #include <Library/BaseLib.h>
@@ -102,6 +103,8 @@ STATIC UINT64   mTotalBlocks = 0;
 STATIC UINT32   mBlockSize = 0;
 STATIC EFI_EVENT mWdtTimerEvent __attribute__((unused)) = NULL;
 STATIC EFI_EVENT mEbsEvent __attribute__((unused)) = NULL;
+STATIC BOOLEAN   mLogWriteOk = FALSE;
+STATIC BOOLEAN   mEbsRegistered = FALSE;
 
 /* Embedded FAT payload published as read-only BlockIo when appended after SILICIUM_UEFI.fd */
 #define OPD2513_PAYLOAD_COOKIE_ADDR 0xC6C00000ULL
@@ -1159,6 +1162,38 @@ ArmCore5PsciGuardian (
 }
 
 STATIC
+EFI_STATUS
+EFIAPI
+MenuWdtCancelBdsTimer (
+  VOID
+  )
+{
+  if (mWdtTimerEvent != NULL) {
+    (VOID)gBS->SetTimer (mWdtTimerEvent, TimerCancel, 0);
+  }
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+MenuWdtKickGunyah (
+  VOID
+  )
+{
+  if (mHwWdtStatus == 0) {
+    (VOID)GunyahWdtSmc (GH_WDT_PING, 0, 0);
+  }
+  return EFI_SUCCESS;
+}
+
+STATIC ICELAND_MENU_WDT_PROTOCOL mMenuWdtProtocol = {
+  ICELAND_MENU_WDT_REVISION,
+  MenuWdtCancelBdsTimer,
+  MenuWdtKickGunyah
+};
+
+STATIC
 __attribute__((unused))
 VOID
 EFIAPI
@@ -1180,11 +1215,15 @@ OnExitBootServices (
   GuardianOk = ArmCore5PsciGuardian (GUARDIAN_TIMEOUT_SEC);
   if (!GuardianOk) {
     DEBUG ((EFI_D_ERROR, "OPD2513GUARDIAN: SAFETY GATE! Guardian failed to arm -> refusing XNU entry and resetting to Android!\n"));
-    (VOID)FlushLogNow ("uefi-guard-fail", TRUE);
+    if (mLogWriteOk) {
+      (VOID)FlushLogNow ("uefi-guard-fail", TRUE);
+    }
     (VOID)PsciSmc4 (PSCI_SYSTEM_RESET_ID, 0ULL, 0ULL, 0ULL);
     for (;;) { __asm__ volatile ("wfe"); }
   }
-  (VOID)FlushLogNow ("uefi-ebs-v7", TRUE);
+  if (mLogWriteOk) {
+    (VOID)FlushLogNow ("uefi-ebs-v7", TRUE);
+  }
 }
 
 STATIC
@@ -1222,6 +1261,31 @@ Opd2513UfsLogEntry (
   /* Probe Qualcomm Gunyah EL2 Hardware Watchdog SMC availability */
   mHwWdtStatus = GunyahWdtSmc (GH_WDT_STATUS, 0, 0);
   DEBUG ((EFI_D_WARN, "OPD2513WDT: Gunyah SMC WDT status=%lld\n", mHwWdtStatus));
+
+  /* Export watchdog coordination protocol so the interactive boot menu can cancel the 25s BDS timer and kick WDT */
+  (VOID)gBS->InstallMultipleProtocolInterfaces (
+               &ImageHandle,
+               &gIcelandMenuWdtProtocolGuid,
+               &mMenuWdtProtocol,
+               NULL
+               );
+
+#if !(defined(OPD2513_GUARDIAN_SELFTEST) && (OPD2513_GUARDIAN_SELFTEST == 1)) && \
+    !(defined(OPD2513_UFS_AUTOREBOOT) && (OPD2513_UFS_AUTOREBOOT == 1))
+  /* Register the ExitBootServices Guardian callback unconditionally BEFORE optional UFS probing (uefi-iceland#1). */
+  Status = gBS->CreateEventEx (
+                  EVT_NOTIFY_SIGNAL,
+                  TPL_CALLBACK,
+                  OnExitBootServices,
+                  NULL,
+                  &gEfiEventExitBootServicesGuid,
+                  &mEbsEvent
+                  );
+  mEbsRegistered = !EFI_ERROR (Status);
+  if (!mEbsRegistered) {
+    DEBUG ((EFI_D_ERROR, "OPD2513GUARDIAN: Failed to register ExitBootServices event: %r\n", Status));
+  }
+#endif
 
   /* Publish optional embedded FAT payload appended after SILICIUM_UEFI.fd (Android 16 v4 ABL) */
   PublishEmbeddedPayload ();
@@ -1393,6 +1457,7 @@ Opd2513UfsLogEntry (
   } else {
     DEBUG ((EFI_D_ERROR, "OPD2513UFSLOG: GPT/rawdump verification failed; refusing any UFS write.\n"));
   }
+  mLogWriteOk = WriteOk;
 
   /* Restore ABL UTRLBA before continuing or resetting */
   if (mUseOwnList) {
@@ -1434,15 +1499,8 @@ Opd2513UfsLogEntry (
     gRT->ResetSystem (EfiResetCold, EFI_SUCCESS, 0, NULL);
   }
 #else
-  if (WriteOk) {
-    (VOID)gBS->CreateEventEx (
-                 EVT_NOTIFY_SIGNAL,
-                 TPL_CALLBACK,
-                 OnExitBootServices,
-                 NULL,
-                 &gEfiEventExitBootServicesGuid,
-                 &mEbsEvent
-                 );
+  /* Schedule the 25s BDS fallback watchdog only when both log flushing and ExitBootServices cancellation are available. */
+  if (mLogWriteOk && mEbsRegistered) {
     if (!EFI_ERROR (gBS->CreateEvent (EVT_TIMER | EVT_NOTIFY_SIGNAL, TPL_CALLBACK, OnBdsWatchdogTimeout, NULL, &mWdtTimerEvent))) {
       /* 25 seconds (in 100ns ticks) fallback watchdog if BDS/DarwinBoot stalls before ExitBootServices */
       (VOID)gBS->SetTimer (mWdtTimerEvent, TimerRelative, 250000000ULL);
