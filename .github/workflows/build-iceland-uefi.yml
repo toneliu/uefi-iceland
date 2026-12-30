@@ -39,6 +39,11 @@ jobs:
             Mu_Basecore \
             Silicium-ACPI \
             Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl
+          git -C Mu_Basecore submodule update --init --depth 1 -- \
+            BaseTools/Source/C/BrotliCompress/brotli \
+            MdeModulePkg/Library/BrotliCustomDecompressLib/brotli \
+            MdePkg/Library/BaseFdtLib/libfdt || \
+            git -C Mu_Basecore submodule update --init --depth 1
 
       - name: Check out toneliu/UniXNU
         uses: actions/checkout@v4
