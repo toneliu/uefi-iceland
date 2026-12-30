@@ -17,6 +17,7 @@
   ButtonsLogic.h
 
 [Packages]
+  MdeModulePkg/MdeModulePkg.dec
   MdePkg/MdePkg.dec
 
 [LibraryClasses]
@@ -35,4 +36,4 @@
   gEfiSimpleTextInputExProtocolGuid
 
 [Depex]
-  TRUE
+  gEfiCpuArchProtocolGuid AND gEfiTimerArchProtocolGuid
