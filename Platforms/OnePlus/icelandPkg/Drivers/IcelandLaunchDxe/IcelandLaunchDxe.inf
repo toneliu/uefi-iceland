@@ -1,0 +1,43 @@
+## @file
+#  OnePlus Pad 3 Pro (OPD2513 / SM8850P) ESP dual-version fallback launcher (Phase 1B).
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION    = 0x00010019
+  BASE_NAME      = IcelandLaunchDxe
+  FILE_GUID      = 4F504432-2513-4885-A004-4C41554E4348
+  MODULE_TYPE    = DXE_DRIVER
+  VERSION_STRING = 0.1
+  ENTRY_POINT    = IcelandLaunchEntry
+
+[Sources]
+  IcelandLaunchDxe.c
+  BootHandoff.h
+  ErhaiGuardStore.h
+  boot_guard.h
+  stage0_handoff.h
+
+[Packages]
+  MdePkg/MdePkg.dec
+  icelandPkg/opd2513.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DebugLib
+  DevicePathLib
+  DxeServicesLib
+  MemoryAllocationLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+  UefiRuntimeServicesTableLib
+
+[Protocols]
+  gEfiBlockIoProtocolGuid
+  gEfiPartitionInfoProtocolGuid
+  gIcelandMenuWdtProtocolGuid   ## SOMETIMES_CONSUMES
+
+[Depex]
+  gEfiCpuArchProtocolGuid AND gEfiTimerArchProtocolGuid AND gEfiRuntimeArchProtocolGuid

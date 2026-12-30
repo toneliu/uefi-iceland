@@ -90,6 +90,7 @@
   DarwinBootPkg/Driver/DarwinBoot.inf
   Platforms/OnePlus/icelandPkg/Drivers/IcelandButtonsDxe/IcelandButtonsDxe.inf
   Platforms/OnePlus/icelandPkg/Drivers/Opd2513UfsLogDxe/Opd2513UfsLogDxe.inf
+  Platforms/OnePlus/icelandPkg/Drivers/IcelandLaunchDxe/IcelandLaunchDxe.inf
   MdeModulePkg/Universal/Disk/DiskIoDxe/DiskIoDxe.inf
   FatPkg/EnhancedFatDxe/Fat.inf
 

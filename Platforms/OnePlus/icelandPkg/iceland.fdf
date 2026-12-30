@@ -67,6 +67,7 @@ READ_LOCK_STATUS   = TRUE
   INF DarwinBootPkg/Driver/DarwinBoot.inf
   INF Platforms/OnePlus/icelandPkg/Drivers/IcelandButtonsDxe/IcelandButtonsDxe.inf
   INF Platforms/OnePlus/icelandPkg/Drivers/Opd2513UfsLogDxe/Opd2513UfsLogDxe.inf
+  INF Platforms/OnePlus/icelandPkg/Drivers/IcelandLaunchDxe/IcelandLaunchDxe.inf
 
   !include QcomPkg/Extra.fdf.inc
 

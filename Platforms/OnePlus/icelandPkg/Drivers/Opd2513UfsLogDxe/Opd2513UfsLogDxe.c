@@ -17,7 +17,10 @@
 #include <Protocol/AdvancedLogger.h>
 #include <Protocol/BlockIo.h>
 #include <Protocol/DevicePath.h>
+#include <Protocol/PartitionInfo.h>
 #include <Protocol/IcelandMenuWdt.h>
+#include "UfsGpt.h"
+#include "IcelandUfsWindows.h"
 #include <Library/AdvancedLoggerAccessLib.h>
 #include <Library/ArmLib.h>
 #include <Library/BaseLib.h>
@@ -674,6 +677,342 @@ UfsSyncCache (
   ZeroMem (Cdb, sizeof (Cdb));
   Cdb[0] = 0x35; /* SYNCHRONIZE CACHE(10) */
   (VOID)UfsExecScsi (0, Cdb, sizeof (Cdb), UTRD_DIR_NONE, NULL, 0, &Ocs, &Resp, &Scsi);
+}
+
+/* GPT partition windows published on top of the verified SM8850P UFS 4.1 engine:
+ *   0: macos_esp     (read-only, ConnectController triggers DiskIoDxe + Fat.inf)
+ *   1: linux_rootfs  (read-only)
+ *   2: macos_nvram   (writable strictly within relative LBA 0..1 / first 8 KiB, FUA=1)
+ */
+#pragma pack(1)
+typedef struct {
+  VENDOR_DEVICE_PATH        Vendor;
+  EFI_DEVICE_PATH_PROTOCOL  End;
+} ICELAND_WIN_DP;
+#pragma pack()
+
+typedef struct {
+  UINT32                       Index;
+  EFI_LBA                      FirstLba;
+  EFI_LBA                      LastLba;
+  EFI_HANDLE                   Handle;
+  EFI_BLOCK_IO_MEDIA           Media;
+  EFI_BLOCK_IO_PROTOCOL        BlockIo;
+  EFI_PARTITION_INFO_PROTOCOL  PartInfo;
+  ICELAND_WIN_DP               Dp;
+} ICELAND_UFS_WINDOW;
+
+STATIC ICELAND_UFS_WINDOW mUfsWindows[ICELAND_WIN_COUNT] = {
+  {
+    .Index = ICELAND_WIN_ESP,
+    .Dp = {
+      { { HARDWARE_DEVICE_PATH, HW_VENDOR_DP, { (UINT8)sizeof (VENDOR_DEVICE_PATH), (UINT8)(sizeof (VENDOR_DEVICE_PATH) >> 8) } },
+        { 0x2513e590, 0x8850, 0x4467, { 0xa6, 0x87, 0x69, 0x63, 0x65, 0x65, 0x73, 0x70 } } },
+      { END_DEVICE_PATH_TYPE, END_ENTIRE_DEVICE_PATH_SUBTYPE, { sizeof (EFI_DEVICE_PATH_PROTOCOL), 0 } }
+    }
+  },
+  {
+    .Index = ICELAND_WIN_LINUX_ROOTFS,
+    .Dp = {
+      { { HARDWARE_DEVICE_PATH, HW_VENDOR_DP, { (UINT8)sizeof (VENDOR_DEVICE_PATH), (UINT8)(sizeof (VENDOR_DEVICE_PATH) >> 8) } },
+        { 0x2513e591, 0x8850, 0x4467, { 0xa6, 0x87, 0x69, 0x63, 0x65, 0x6c, 0x6e, 0x78 } } },
+      { END_DEVICE_PATH_TYPE, END_ENTIRE_DEVICE_PATH_SUBTYPE, { sizeof (EFI_DEVICE_PATH_PROTOCOL), 0 } }
+    }
+  },
+  {
+    .Index = ICELAND_WIN_NVRAM,
+    .Dp = {
+      { { HARDWARE_DEVICE_PATH, HW_VENDOR_DP, { (UINT8)sizeof (VENDOR_DEVICE_PATH), (UINT8)(sizeof (VENDOR_DEVICE_PATH) >> 8) } },
+        { 0x2513e592, 0x8850, 0x4467, { 0xa6, 0x87, 0x69, 0x63, 0x65, 0x6e, 0x76, 0x72 } } },
+      { END_DEVICE_PATH_TYPE, END_ENTIRE_DEVICE_PATH_SUBTYPE, { sizeof (EFI_DEVICE_PATH_PROTOCOL), 0 } }
+    }
+  }
+};
+
+STATIC
+VOID
+UfsAcquireOwnList (
+  OUT UINT64  *SavedBa,
+  OUT UINT32  *SavedRsr
+  )
+{
+  *SavedBa  = ((UINT64)UfsRd (REG_UTRLBAU) << 32) | (UINT64)UfsRd (REG_UTRLBA);
+  *SavedRsr = UfsRd (REG_UTRLRSR);
+  if ((*SavedRsr & 1U) != 0U) {
+    UfsWr (REG_UTRLRSR, 0);
+    for (UINTN T = 0; T < 1000 && (UfsRd (REG_UTRLRSR) & 1U) != 0U; T++) {
+      gBS->Stall (10);
+    }
+  }
+  UfsWr (REG_UTRLBA, (UINT32)((UINT64)(UINTN)mUtrlBuf & 0xFFFFFFFFULL));
+  UfsWr (REG_UTRLBAU, (UINT32)((UINT64)(UINTN)mUtrlBuf >> 32));
+  UfsWr (REG_UTRLRSR, 1U);
+  gBS->Stall (500);
+}
+
+STATIC
+VOID
+UfsReleaseOwnList (
+  IN UINT64  SavedBa,
+  IN UINT32  SavedRsr
+  )
+{
+  UfsWr (REG_UTRLRSR, 0);
+  if (SavedBa != 0ULL) {
+    UfsWr (REG_UTRLBA, (UINT32)(SavedBa & 0xFFFFFFFFULL));
+    UfsWr (REG_UTRLBAU, (UINT32)(SavedBa >> 32));
+    if (SavedRsr != 0U) {
+      UfsWr (REG_UTRLRSR, SavedRsr);
+    }
+  }
+}
+
+STATIC
+ICELAND_UFS_WINDOW *
+FindWindowByBlockIo (
+  IN EFI_BLOCK_IO_PROTOCOL  *This
+  )
+{
+  for (UINTN i = 0; i < ICELAND_WIN_COUNT; ++i) {
+    if (&mUfsWindows[i].BlockIo == This) {
+      return &mUfsWindows[i];
+    }
+  }
+  return NULL;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+WinBlkReset (
+  IN EFI_BLOCK_IO_PROTOCOL  *This,
+  IN BOOLEAN                 ExtendedVerification
+  )
+{
+  (VOID)This;
+  (VOID)ExtendedVerification;
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+WinBlkFlush (
+  IN EFI_BLOCK_IO_PROTOCOL  *This
+  )
+{
+  (VOID)This;
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+WinBlkTransfer (
+  IN     EFI_BLOCK_IO_PROTOCOL  *This,
+  IN     UINT32                  MediaId,
+  IN     EFI_LBA                 Lba,
+  IN     UINTN                   BufferSize,
+  IN OUT VOID                   *Buffer,
+  IN     BOOLEAN                 Write
+  )
+{
+  ICELAND_UFS_WINDOW  *Win = FindWindowByBlockIo (This);
+  UINT64               SavedBa = 0;
+  UINT32               SavedRsr = 0;
+  EFI_STATUS           Status = EFI_SUCCESS;
+
+  if ((Win == NULL) || (Buffer == NULL) || (mUtrlBuf == NULL) || (mDataBuf == NULL)) {
+    return EFI_INVALID_PARAMETER;
+  }
+  if (!Win->Media.MediaPresent) {
+    return EFI_NO_MEDIA;
+  }
+  if (MediaId != Win->Media.MediaId) {
+    return EFI_MEDIA_CHANGED;
+  }
+  if ((BufferSize % Win->Media.BlockSize) != 0) {
+    return EFI_BAD_BUFFER_SIZE;
+  }
+  if (BufferSize == 0) {
+    return EFI_SUCCESS;
+  }
+  if (Write) {
+    if (Win->Index != ICELAND_WIN_NVRAM) {
+      return EFI_WRITE_PROTECTED;
+    }
+    if (!iuw_write_allowed (Win->Index, Lba, BufferSize, Win->Media.BlockSize, Win->Media.LastBlock)) {
+      return EFI_ACCESS_DENIED;
+    }
+  }
+
+  UINT64 Remaining = BufferSize / Win->Media.BlockSize;
+  if ((Lba > Win->Media.LastBlock) || ((Remaining - 1ULL) > (Win->Media.LastBlock - Lba))) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  UINT8 *Ptr = (UINT8 *)Buffer;
+  EFI_TPL OldTpl = gBS->RaiseTPL (TPL_NOTIFY);
+  UfsAcquireOwnList (&SavedBa, &SavedRsr);
+  while (Remaining > 0ULL) {
+    UINT32 Chunk = (UINT32)MIN (Remaining, (UINT64)MAX_XFER_SECTORS);
+    UINT64 AbsLba = Win->FirstLba + Lba;
+    if (Write) {
+      UINT8 Cdb[10];
+      UINT8 Ocs, Resp, Scsi;
+      CopyMem (mDataBuf, Ptr, Chunk * UFS_SECTOR_SIZE);
+      ZeroMem (Cdb, sizeof (Cdb));
+      Cdb[0] = 0x2A; /* WRITE(10) */
+      Cdb[1] = 0x08; /* FUA=1 */
+      PutBe32 (Cdb + 2, (UINT32)AbsLba);
+      PutBe16 (Cdb + 7, (UINT16)Chunk);
+      Status = UfsExecScsi (0, Cdb, sizeof (Cdb), UTRD_DIR_WRITE, mDataBuf, Chunk * UFS_SECTOR_SIZE, &Ocs, &Resp, &Scsi);
+    } else {
+      Status = UfsReadBlocks (AbsLba, Chunk, Ptr);
+    }
+    if (EFI_ERROR (Status)) {
+      break;
+    }
+    Remaining -= Chunk;
+    Lba       += Chunk;
+    Ptr       += (UINTN)Chunk * UFS_SECTOR_SIZE;
+  }
+  if (Write && !EFI_ERROR (Status)) {
+    UfsSyncCache ();
+  }
+  UfsReleaseOwnList (SavedBa, SavedRsr);
+  gBS->RestoreTPL (OldTpl);
+  return Status;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+WinBlkRead (
+  IN  EFI_BLOCK_IO_PROTOCOL  *This,
+  IN  UINT32                  MediaId,
+  IN  EFI_LBA                 Lba,
+  IN  UINTN                   BufferSize,
+  OUT VOID                   *Buffer
+  )
+{
+  return WinBlkTransfer (This, MediaId, Lba, BufferSize, Buffer, FALSE);
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+WinBlkWrite (
+  IN EFI_BLOCK_IO_PROTOCOL  *This,
+  IN UINT32                  MediaId,
+  IN EFI_LBA                 Lba,
+  IN UINTN                   BufferSize,
+  IN VOID                   *Buffer
+  )
+{
+  return WinBlkTransfer (This, MediaId, Lba, BufferSize, Buffer, TRUE);
+}
+
+STATIC
+VOID
+PublishGptWindows (
+  IN UINT64  TotalBlocks,
+  IN UINT32  BlockSize
+  )
+{
+  UFS_GPT_HEADER                 Hdr;
+  UINT8                         *Entries = NULL;
+  struct iceland_ufs_win_bounds  Bounds[ICELAND_WIN_COUNT];
+  EFI_STATUS                     Status;
+  UINTN                          Active = 0;
+
+  if ((BlockSize != UFS_SECTOR_SIZE) || (TotalBlocks < 3ULL)) {
+    return;
+  }
+  Status = UfsReadBlocks (1, 1, mSectorBuf);
+  if (EFI_ERROR (Status)) {
+    return;
+  }
+  Status = UfsGptParseHeader (mSectorBuf, BlockSize, TotalBlocks - 1ULL, BlockSize, &Hdr);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_WARN, "OPD2513UFSWIN: GPT header check failed: %r\n", Status));
+    return;
+  }
+  UINTN EntryBlocks = (Hdr.ArrayBytes + BlockSize - 1U) / BlockSize;
+  Entries = AllocateZeroPool (EntryBlocks * BlockSize);
+  if (Entries == NULL) {
+    return;
+  }
+  for (UINTN Off = 0; Off < EntryBlocks; ) {
+    UINT32 Chunk = (UINT32)MIN (EntryBlocks - Off, (UINTN)MAX_XFER_SECTORS);
+    Status = UfsReadBlocks (Hdr.EntryLba + Off, Chunk, Entries + Off * BlockSize);
+    if (EFI_ERROR (Status)) {
+      FreePool (Entries);
+      return;
+    }
+    Off += Chunk;
+  }
+  Status = UfsGptCheckEntries (Entries, Hdr.ArrayBytes, &Hdr, &Active);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_WARN, "OPD2513UFSWIN: GPT entries CRC/overlap check failed: %r\n", Status));
+    FreePool (Entries);
+    return;
+  }
+  iuw_scan_gpt (Entries, Hdr.Entries, Hdr.EntryBytes, Bounds);
+
+  for (UINTN i = 0; i < ICELAND_WIN_COUNT; ++i) {
+    if (!Bounds[i].found || Bounds[i].invalid) {
+      continue;
+    }
+    ICELAND_UFS_WINDOW *Win = &mUfsWindows[i];
+    Win->FirstLba = Bounds[i].first_lba;
+    Win->LastLba  = Bounds[i].last_lba;
+    Win->Media.MediaId          = (UINT32)(i + 1U);
+    Win->Media.RemovableMedia   = FALSE;
+    Win->Media.MediaPresent     = TRUE;
+    Win->Media.LogicalPartition = TRUE;
+    Win->Media.ReadOnly         = (i != ICELAND_WIN_NVRAM);
+    Win->Media.WriteCaching     = FALSE;
+    Win->Media.BlockSize        = BlockSize;
+    Win->Media.IoAlign          = 1;
+    Win->Media.LastBlock        = Win->LastLba - Win->FirstLba;
+
+    Win->BlockIo.Revision    = EFI_BLOCK_IO_PROTOCOL_REVISION;
+    Win->BlockIo.Media       = &Win->Media;
+    Win->BlockIo.Reset       = WinBlkReset;
+    Win->BlockIo.ReadBlocks  = WinBlkRead;
+    Win->BlockIo.WriteBlocks = WinBlkWrite;
+    Win->BlockIo.FlushBlocks = WinBlkFlush;
+
+    /* Copy exact GPT entry matching this window. */
+    Win->PartInfo.Revision = EFI_PARTITION_INFO_PROTOCOL_REVISION;
+    Win->PartInfo.Type     = PARTITION_TYPE_GPT;
+    Win->PartInfo.System   = (i == ICELAND_WIN_ESP) ? 1 : 0;
+    for (UINT32 e = 0; e < Hdr.Entries; ++e) {
+      CONST UINT8 *Ent = Entries + (UINTN)e * Hdr.EntryBytes;
+      if ((iuw_le64 (Ent + 32) == Win->FirstLba) && (iuw_le64 (Ent + 40) == Win->LastLba)) {
+        CopyMem (&Win->PartInfo.Info.Gpt, Ent, sizeof (Win->PartInfo.Info.Gpt));
+        break;
+      }
+    }
+
+    Win->Handle = NULL;
+    Status = gBS->InstallMultipleProtocolInterfaces (
+                    &Win->Handle,
+                    &gEfiBlockIoProtocolGuid, &Win->BlockIo,
+                    &gEfiDevicePathProtocolGuid, &Win->Dp,
+                    &gEfiPartitionInfoProtocolGuid, &Win->PartInfo,
+                    NULL
+                    );
+    DEBUG ((
+      EFI_D_WARN,
+      "OPD2513UFSWIN: win[%u] lba=%llu..%llu ro=%u status=%r\n",
+      (UINT32)i, Win->FirstLba, Win->LastLba, (UINT32)Win->Media.ReadOnly, Status
+      ));
+    if (!EFI_ERROR (Status) && (i == ICELAND_WIN_ESP)) {
+      gBS->ConnectController (Win->Handle, NULL, NULL, TRUE);
+    }
+  }
+  FreePool (Entries);
 }
 
 STATIC
@@ -1434,6 +1773,9 @@ Opd2513UfsLogEntry (
       }
     }
   }
+
+  /* Stage 3b: Publish macos_esp (RO), linux_rootfs (RO), and macos_nvram (RW first 8 KiB) if present in CRC-verified GPT */
+  PublishGptWindows (TotalBlocks, BlockSize);
 
   mCap         = Cap;
   mVer         = Ver;

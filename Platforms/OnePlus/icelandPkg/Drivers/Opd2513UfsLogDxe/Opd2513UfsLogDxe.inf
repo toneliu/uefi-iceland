@@ -20,6 +20,9 @@
 
 [Sources]
   Opd2513UfsLogDxe.c
+  UfsGpt.c
+  UfsGpt.h
+  IcelandUfsWindows.h
 
 [Packages]
   MdePkg/MdePkg.dec
@@ -44,6 +47,7 @@
   gAdvancedLoggerProtocolGuid
   gEfiBlockIoProtocolGuid
   gEfiDevicePathProtocolGuid
+  gEfiPartitionInfoProtocolGuid ## PRODUCES
   gIcelandMenuWdtProtocolGuid   ## PRODUCES
 
 [Guids]

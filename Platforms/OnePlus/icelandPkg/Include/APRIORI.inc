@@ -40,4 +40,5 @@ APRIORI DXE {
   INF UniXNUPkg/Driver/UniXNUDxe/UniXNUDxe.inf
   INF DarwinBootPkg/Driver/DarwinBoot.inf
   INF Platforms/OnePlus/icelandPkg/Drivers/Opd2513UfsLogDxe/Opd2513UfsLogDxe.inf
+  INF Platforms/OnePlus/icelandPkg/Drivers/IcelandLaunchDxe/IcelandLaunchDxe.inf
 }

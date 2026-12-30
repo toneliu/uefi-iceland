@@ -82,6 +82,16 @@ jobs:
           gcc -Wall -Wextra -Werror -IUniXNU/package/UniXNUPkg/Library/UniXNULib \
             uefi-iceland/Platforms/OnePlus/icelandPkg/Tests/test_picker_logic.c \
             -o /tmp/t_pkr && /tmp/t_pkr
+          gcc -Wall -Wextra -Werror \
+            uefi-iceland/Platforms/OnePlus/icelandPkg/Tests/test_ufs_gpt_windows.c \
+            -o /tmp/t_gpt && /tmp/t_gpt
+          gcc -Wall -Wextra -Werror -IUniXNU/package/UniXNUPkg/Library/UniXNULib \
+            uefi-iceland/Platforms/OnePlus/icelandPkg/Tests/test_boot_guard_launcher.c \
+            -o /tmp/t_grd2 && /tmp/t_grd2
+          gcc -Wall -Wextra -Werror -DICELAND_HOST_TEST -IUniXNU/package/UniXNUPkg/Library/UniXNULib \
+            uefi-iceland/Platforms/OnePlus/icelandPkg/Tests/test_iceland_touch_protocol.c \
+            UniXNU/package/UniXNUPkg/Library/UniXNULib/IcelandNvtProtocol.c \
+            -o /tmp/t_tch && /tmp/t_tch
 
       - name: Build EDK2 BaseTools
         run: |
@@ -140,7 +150,7 @@ jobs:
           test "$FD_SIZE" -eq 3145728
 
           # Verify expected EFI modules were built
-          for mod in IcelandButtonsDxe.efi Opd2513UfsLogDxe.efi UniXNU.efi; do
+          for mod in IcelandButtonsDxe.efi Opd2513UfsLogDxe.efi IcelandLaunchDxe.efi UniXNU.efi; do
             HIT="$(find "$UEFI/Build/icelandPkg/DEBUG_CLANGPDB/AARCH64" -name "$mod" | head -n 1)"
             echo "check $mod -> ${HIT:-MISSING}"
             test -n "$HIT"
